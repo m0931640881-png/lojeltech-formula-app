@@ -1,0 +1,130 @@
+name: Build LOJELTECH Android APK
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lojel-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]')
+    name: Expo Prebuild and signed Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify independent app identity
+        run: |
+          set -euo pipefail
+          pnpm exec expo config --json > "$RUNNER_TEMP/expo-config.json"
+          node -e 'const c=require(process.argv[1]); if(c.name!=="羅杰原料管理" || c.android?.package!=="com.lojeltech.material") process.exit(1); console.log(`${c.name} · ${c.android.package}`)' "$RUNNER_TEMP/expo-config.json"
+
+      - name: Generate native Android project
+        run: CI=1 pnpm exec expo prebuild --platform android --clean
+
+      - name: Remove optional Gradle JDK auto-provisioner
+        run: |
+          set -euo pipefail
+          settings="node_modules/@react-native/gradle-plugin/settings.gradle.kts"
+          if grep -Fq 'foojay-resolver-convention' "$settings"; then
+            sed -i '/foojay-resolver-convention/d' "$settings"
+          fi
+
+      - name: Export LAN browser client into APK assets
+        run: |
+          set -euo pipefail
+          pnpm exec expo export --platform web --output-dir "$RUNNER_TEMP/lojel-web"
+          test -s "$RUNNER_TEMP/lojel-web/index.html"
+          mkdir -p android/app/src/main/assets/lojel-web
+          cp -R "$RUNNER_TEMP/lojel-web/." android/app/src/main/assets/lojel-web/
+          test -s android/app/src/main/assets/lojel-web/index.html
+
+      - name: Ensure helper-compatible debug signing key exists
+        working-directory: android
+        run: |
+          set -euo pipefail
+          if [ ! -s app/debug.keystore ]; then
+            keytool -genkeypair -v -storetype PKCS12 \
+              -keystore app/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          chmod +x gradlew
+
+      - name: Build ARM64 Release APK
+        working-directory: android
+        run: ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a assembleRelease
+
+      - name: Verify package id, embedded bundle and APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk"
+          build_tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$build_tools/aapt" dump badging "$apk" | grep -F "package: name='com.lojeltech.material'"
+          bundle_bytes="$(unzip -p "$apk" assets/index.android.bundle | wc -c)"
+          test "$bundle_bytes" -gt 1000000
+          unzip -l "$apk" | grep -Fq 'assets/lojel-web/index.html'
+          "$build_tools/apksigner" verify --verbose --print-certs "$apk"
+          echo "APK contains package com.lojeltech.material, embedded Expo Android bundle (${bundle_bytes} bytes), LAN Web client, and a verified debug-key signature." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Name APK with Taiwan timestamp
+        shell: bash
+        run: |
+          set -euo pipefail
+          timestamp="$(TZ=Asia/Taipei date +'%Y%m%d-%H%M')"
+          apk_name="LOJELTECH-v1.0.0-${timestamp}.apk"
+          apk_path="android/app/build/outputs/apk/release/${apk_name}"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk_path"
+          echo "APK_PATH=$apk_path" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=LOJELTECH-v1.0.0-${timestamp}" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 14
