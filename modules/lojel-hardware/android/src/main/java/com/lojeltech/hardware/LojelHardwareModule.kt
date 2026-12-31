@@ -11,9 +11,11 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
@@ -44,17 +46,17 @@ class LojelHardwareModule : Module() {
       manager.deviceList.values.map { usb -> usbDescription(manager, usb) }
     }
 
-    AsyncFunction("requestUsbPermission") { deviceId: Int ->
+    AsyncFunction("requestUsbPermission") Coroutine { deviceId: Int ->
       requestUsbPermission(context(), deviceId)
     }
 
-    AsyncFunction("send") { options: Map<String, Any?> ->
+    AsyncFunction("send") Coroutine { options: Map<String, Any?> ->
       val target = parseTarget(options)
       val encoded = options["payload"] as? String ?: throw IllegalArgumentException("PAYLOAD_REQUIRED: provide raw bytes as Base64.")
       withContext(Dispatchers.IO) { PrinterEngine.sendBase64(context(), target, encoded).toMap() }
     }
 
-    AsyncFunction("submitPrintJob") { request: Map<String, Any?> ->
+    AsyncFunction("submitPrintJob") Coroutine { request: Map<String, Any?> ->
       val target = parseTarget(request)
       val profile = request["profile"] as? String ?: throw IllegalArgumentException("PRINT_PROFILE_REQUIRED")
       val text = request["text"] as? String ?: ""
@@ -68,20 +70,20 @@ class LojelHardwareModule : Module() {
       }
     }
 
-    AsyncFunction("startLanHost") {
+    AsyncFunction("startLanHost") Coroutine {
       val context = context()
-      LanHostService.start(context)
-      withContext(Dispatchers.IO) { Thread.sleep(250) }
-      LanHostService.status(context)
+      LojelLanHostService.start(context)
+      delay(250)
+      LojelLanHostService.status(context)
     }
 
     AsyncFunction("stopLanHost") {
       val context = context()
-      LanHostService.stop(context)
-      LanHostService.status(context)
+      LojelLanHostService.stop(context)
+      LojelLanHostService.status(context)
     }
 
-    AsyncFunction("getLanHostStatus") { LanHostService.status(context()) }
+    AsyncFunction("getLanHostStatus") { LojelLanHostService.status(context()) }
   }
 
   private fun context(): Context = appContext.reactContext?.applicationContext
