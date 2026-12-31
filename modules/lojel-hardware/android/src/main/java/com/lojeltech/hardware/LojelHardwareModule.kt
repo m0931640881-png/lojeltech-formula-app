@@ -70,7 +70,7 @@ class LojelHardwareModule : Module() {
       }
     }
 
-    AsyncFunction("startLanHost") Coroutine {
+    AsyncFunction("startLanHost") Coroutine { ->
       val context = context()
       LojelLanHostService.start(context)
       delay(250)
